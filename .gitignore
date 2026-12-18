@@ -39,3 +39,13 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# sensitive schedule & personal data files (never commit real exam/supervisor datasets)
+*.xlsx
+*.xls
+*PENGAWAS*.csv
+*JADWAL*.csv
+*UAS*.csv
+/data/private/
+/private/
+
