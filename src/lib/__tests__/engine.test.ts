@@ -7,7 +7,12 @@ import {
   parseFlexibleDate,
   parseTimeRange,
 } from "../date-utils";
-import { buildPersonalIcsString, buildRecapCsvString } from "../exporters";
+import {
+  buildPersonalIcsString,
+  buildRecapCsvString,
+  buildScheduleImageFilename,
+  resolveScheduleImagePlan,
+} from "../exporters";
 import {
   isInternationalClass,
   parseCsvContent,
@@ -407,6 +412,69 @@ describe("Dynamic Calendar, Conflict Detection & Honor Calculation", () => {
     const csv = buildRecapCsvString(recaps);
     expect(csv).toContain("Estimasi Total Honor");
     expect(csv).not.toMatch(/nomor hp|rekening|bank/i);
+  });
+
+  it("resolves Simpan Jadwal image scope cleanly (Keseluruhan vs Mingguan vs Filter Aktif)", () => {
+    const demo = createDemoDataset();
+    const sessions = getActiveSessions(demo, DEFAULT_SETTINGS);
+    const period = getDatasetDatePeriod(sessions);
+    const raka = buildPersonalSchedule(
+      sessions,
+      "nim:103012400001",
+      [],
+      DEFAULT_SETTINGS
+    );
+
+    const allPlan = resolveScheduleImagePlan({
+      scope: { kind: "all" },
+      datasetDates: period.allDates,
+      weeks: period.weeks,
+      currentVisibleDates: period.allDates,
+      currentScopeLabel: "Seluruh Periode UAS",
+      allEvents: raka.allEvents,
+      activeExamDates: raka.activeExamDates,
+      onlyActiveDays: false,
+      includeExternal: true,
+    });
+    expect(allPlan.dates).toHaveLength(9);
+    expect(allPlan.examCountInScope).toBe(9);
+    expect(buildScheduleImageFilename("Raka Pratama", allPlan.scopeSlug, "png")).toBe(
+      "jadwal-uas-raka-pratama-keseluruhan.png"
+    );
+
+    const week1Plan = resolveScheduleImagePlan({
+      scope: { kind: "week", weekIndex: 0 },
+      datasetDates: period.allDates,
+      weeks: period.weeks,
+      currentVisibleDates: period.weeks[0].dates,
+      currentScopeLabel: "Minggu 1",
+      allEvents: raka.allEvents,
+      activeExamDates: raka.activeExamDates,
+      onlyActiveDays: false,
+      includeExternal: true,
+    });
+    expect(week1Plan.dates).toHaveLength(7);
+    expect(week1Plan.examCountInScope).toBe(7);
+    expect(buildScheduleImageFilename("Raka Pratama", week1Plan.scopeSlug, "jpeg")).toBe(
+      "jadwal-uas-raka-pratama-minggu-1.jpg"
+    );
+
+    const week2ActivePlan = resolveScheduleImagePlan({
+      scope: { kind: "week", weekIndex: 1 },
+      datasetDates: period.allDates,
+      weeks: period.weeks,
+      currentVisibleDates: period.weeks[1].dates,
+      currentScopeLabel: "Minggu 2",
+      allEvents: raka.allEvents,
+      activeExamDates: raka.activeExamDates,
+      onlyActiveDays: true,
+      includeExternal: true,
+    });
+    expect(week2ActivePlan.dates).toEqual(["2027-01-11", "2027-01-12"]);
+    expect(week2ActivePlan.examCountInScope).toBe(2);
+    expect(buildScheduleImageFilename("Raka Pratama", week2ActivePlan.scopeSlug, "png")).toBe(
+      "jadwal-uas-raka-pratama-minggu-2.png"
+    );
   });
 });
 

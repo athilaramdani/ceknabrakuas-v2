@@ -9,6 +9,7 @@ import {
   Download,
   FileSpreadsheet,
   Image as ImageIcon,
+  ImageDown,
   Info,
   LayoutGrid,
   List,
@@ -44,6 +45,7 @@ import {
 } from "@/lib/types";
 import { EventDetailModal } from "@/components/EventDetailModal";
 import { InteractiveCalendar } from "@/components/InteractiveCalendar";
+import { SaveScheduleImageModal } from "@/components/SaveScheduleImageModal";
 import { SupervisorCombobox } from "@/components/SupervisorCombobox";
 import { cn } from "@/lib/utils";
 
@@ -77,20 +79,33 @@ export function MyScheduleView({
   const [viewMode, setViewMode] = useState<"grid" | "agenda">("grid");
   const [selectedEvent, setSelectedEvent] = useState<CalendarEvent | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
+  const [saveImageOpen, setSaveImageOpen] = useState(false);
 
   const selectedSupervisor = useMemo(
     () => recaps.find((r) => r.id === selectedSupervisorId) ?? null,
     [recaps, selectedSupervisorId]
   );
 
-  const personal = useMemo(() => {
+  const personalWithExternalAll = useMemo(() => {
     if (!selectedSupervisorId) return null;
     return buildPersonalSchedule(
       sessions,
       selectedSupervisorId,
       externalActivities,
       settings,
-      filter.showExternal
+      true
+    );
+  }, [sessions, selectedSupervisorId, externalActivities, settings]);
+
+  const personal = useMemo(() => {
+    if (!selectedSupervisorId) return null;
+    if (filter.showExternal) return personalWithExternalAll;
+    return buildPersonalSchedule(
+      sessions,
+      selectedSupervisorId,
+      externalActivities,
+      settings,
+      false
     );
   }, [
     sessions,
@@ -98,6 +113,7 @@ export function MyScheduleView({
     externalActivities,
     settings,
     filter.showExternal,
+    personalWithExternalAll,
   ]);
 
   const externalDateSet = useMemo(
@@ -175,15 +191,25 @@ export function MyScheduleView({
               Kegiatan Eksternal ({externalActivities.length})
             </button>
 
+            <button
+              type="button"
+              data-testid="open-save-schedule-btn"
+              onClick={() => setSaveImageOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-blue-700"
+            >
+              <ImageDown className="h-4 w-4" />
+              Simpan Jadwal
+            </button>
+
             {/* Export Menu */}
             <div className="relative">
               <button
                 type="button"
                 onClick={() => setExportOpen((p) => !p)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-blue-700"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition hover:border-blue-400 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-blue-500 dark:hover:text-blue-300"
               >
                 <Download className="h-4 w-4" />
-                Export &amp; Bagikan
+                Export Lainnya
                 <ChevronDown className="h-3.5 w-3.5" />
               </button>
 
@@ -200,6 +226,17 @@ export function MyScheduleView({
                     <button
                       type="button"
                       onClick={() => {
+                        setExportOpen(false);
+                        setSaveImageOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800/70"
+                    >
+                      <ImageIcon className="h-4 w-4 text-blue-600" />
+                      Pratinjau &amp; Simpan Gambar (Opsi Lengkap)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
                         exportCalendarToPng({
                           supervisorName: selectedSupervisor.name,
                           supervisorNim: selectedSupervisor.nim,
@@ -209,33 +246,14 @@ export function MyScheduleView({
                           showPartners: filter.showPartners,
                           showHonor: filter.showHonor,
                           scopeLabel: currentScopeLabel,
-                        });
-                        setExportOpen(false);
-                      }}
-                      className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800/70"
-                    >
-                      <ImageIcon className="h-4 w-4 text-blue-600" />
-                      Download PNG (Tampilan Saat Ini)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        exportCalendarToPng({
-                          supervisorName: selectedSupervisor.name,
-                          supervisorNim: selectedSupervisor.nim,
-                          visibleDates: datasetDates,
-                          events: personal.allEvents,
-                          overallHonor: personal.overallHonor,
-                          showPartners: filter.showPartners,
-                          showHonor: filter.showHonor,
-                          scopeLabel: "Seluruh Periode UAS",
+                          scopeSlug: currentScopeLabel,
                         });
                         setExportOpen(false);
                       }}
                       className="flex w-full items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800/70"
                     >
                       <ImageIcon className="h-4 w-4 text-teal-600" />
-                      Download PNG (Seluruh Periode UAS)
+                      Simpan Cepat PNG ({currentScopeLabel})
                     </button>
 
                     <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
@@ -773,6 +791,21 @@ export function MyScheduleView({
             event={selectedEvent}
             conflicts={personal.conflicts}
             onClose={() => setSelectedEvent(null)}
+          />
+
+          <SaveScheduleImageModal
+            open={saveImageOpen}
+            onClose={() => setSaveImageOpen(false)}
+            supervisorName={selectedSupervisor.name}
+            supervisorNim={selectedSupervisor.nim}
+            datasetDates={datasetDates}
+            weeks={weeks}
+            currentVisibleDates={visibleDates}
+            currentScopeLabel={currentScopeLabel}
+            allEvents={personalWithExternalAll?.allEvents ?? personal.allEvents}
+            activeExamDates={personal.activeExamDates}
+            overallHonor={personal.overallHonor}
+            filter={filter}
           />
         </>
       )}

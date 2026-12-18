@@ -285,7 +285,114 @@ export function exportPersonalScheduleToIcs(
   );
 }
 
-interface PngExportOptions {
+export type ScheduleImageScope =
+  | { kind: "all" }
+  | { kind: "week"; weekIndex: number }
+  | { kind: "current" };
+
+export type ScheduleImageFormat = "png" | "jpeg";
+export type ScheduleImageTheme = "light" | "dark";
+
+export interface ScheduleImagePlanInput {
+  scope: ScheduleImageScope;
+  datasetDates: string[];
+  weeks: Array<{
+    index: number;
+    label: string;
+    startDateIso: string;
+    endDateIso: string;
+    dates: string[];
+  }>;
+  currentVisibleDates: string[];
+  currentScopeLabel: string;
+  allEvents: CalendarEvent[];
+  activeExamDates: Set<string>;
+  onlyActiveDays: boolean;
+  includeExternal: boolean;
+}
+
+export interface ScheduleImagePlan {
+  dates: string[];
+  events: CalendarEvent[];
+  scopeLabel: string;
+  scopeSlug: string;
+  examCountInScope: number;
+  externalCountInScope: number;
+}
+
+/**
+ * Pure helper resolving which dates, events, label, and filename slug will be
+ * rendered into the saved schedule image based on the user's selected option
+ * (Keseluruhan / Mingguan / Tampilan Filter Aktif).
+ */
+export function resolveScheduleImagePlan(
+  input: ScheduleImagePlanInput
+): ScheduleImagePlan {
+  const {
+    scope,
+    datasetDates,
+    weeks,
+    currentVisibleDates,
+    currentScopeLabel,
+    allEvents,
+    activeExamDates,
+    onlyActiveDays,
+    includeExternal,
+  } = input;
+
+  let baseDates: string[] = [];
+  let scopeLabel = "Seluruh Periode UAS";
+  let scopeSlug = "keseluruhan";
+
+  if (scope.kind === "all") {
+    baseDates = [...datasetDates];
+    scopeLabel = "Keseluruhan Periode UAS";
+    scopeSlug = "keseluruhan";
+  } else if (scope.kind === "week") {
+    const wk = weeks[scope.weekIndex] ?? weeks[0];
+    baseDates = wk ? [...wk.dates] : [];
+    scopeLabel = wk ? `Jadwal ${wk.label}` : "Jadwal Mingguan";
+    scopeSlug = wk ? sanitizeFileSlug(wk.label) : "mingguan";
+  } else {
+    baseDates = [...currentVisibleDates];
+    scopeLabel = currentScopeLabel || "Tampilan Saat Ini";
+    scopeSlug = sanitizeFileSlug(currentScopeLabel || "tampilan-aktif");
+  }
+
+  const dates = onlyActiveDays
+    ? baseDates.filter((d) => activeExamDates.has(d))
+    : baseDates;
+
+  const dateSet = new Set(dates);
+  const events = allEvents.filter((ev) => {
+    if (!dateSet.has(ev.dateIso)) return false;
+    if (!includeExternal && ev.kind === "external") return false;
+    return true;
+  });
+
+  const examCountInScope = events.filter((e) => e.kind === "exam").length;
+  const externalCountInScope = events.filter((e) => e.kind === "external").length;
+
+  return {
+    dates,
+    events,
+    scopeLabel,
+    scopeSlug,
+    examCountInScope,
+    externalCountInScope,
+  };
+}
+
+export function buildScheduleImageFilename(
+  supervisorName: string,
+  scopeSlug: string,
+  format: ScheduleImageFormat = "png"
+): string {
+  const ext = format === "jpeg" ? "jpg" : "png";
+  return `jadwal-uas-${sanitizeFileSlug(supervisorName)}-${sanitizeFileSlug(scopeSlug)}.${ext}`;
+}
+
+export interface PngExportOptions {
   supervisorName: string;
   supervisorNim: string | null;
   visibleDates: string[];
@@ -294,6 +401,9 @@ interface PngExportOptions {
   showPartners: boolean;
   showHonor: boolean;
   scopeLabel: string;
+  scopeSlug?: string;
+  format?: ScheduleImageFormat;
+  theme?: ScheduleImageTheme;
 }
 
 function drawRoundedRect(
@@ -352,11 +462,13 @@ function wrapCanvasText(
 }
 
 /**
- * Deterministic 2x HiDPI HTML5 Canvas PNG exporter.
- * Renders the full selected date range cleanly without scroll clipping,
- * even for 9-14+ day multi-week exam schedules.
+ * Deterministic 2x HiDPI HTML5 Canvas schedule renderer.
+ * Supports both Light & Dark themes and any date range (weekly, custom, or full multi-week)
+ * without scroll clipping.
  */
-export function exportCalendarToPng(options: PngExportOptions): void {
+export function renderCalendarToCanvas(
+  options: PngExportOptions
+): HTMLCanvasElement | null {
   const {
     supervisorName,
     supervisorNim,
@@ -366,21 +478,69 @@ export function exportCalendarToPng(options: PngExportOptions): void {
     showPartners,
     showHonor,
     scopeLabel,
+    theme = "light",
   } = options;
 
-  if (visibleDates.length === 0) return;
+  if (visibleDates.length === 0) return null;
 
-  const { startHour, endHour } = computeDynamicHourBounds(events);
+  const isDark = theme === "dark";
+  const palette = isDark
+    ? {
+        canvasBg: "#080D1A",
+        headerBg: "#0F1B33",
+        headerBorder: "#1E335A",
+        frameBg: "#10182B",
+        frameBorder: "#1F2E4D",
+        dayHeaderBg: "#13203A",
+        gridLine: "#1C2A45",
+        gridLineStrong: "#283B5E",
+        dayName: "#F8FAFC",
+        dateActive: "#60A5FA",
+        dateEmpty: "#64748B",
+        timeText: "#94A3B8",
+        emptyColBg: "#0C1324",
+        metaText: "#CBD5E1",
+        partnerText: "#94A3B8",
+        honorText: "#34D399",
+        footerText: "#94A3B8",
+      }
+    : {
+        canvasBg: "#F8FAFC",
+        headerBg: "#0F172A",
+        headerBorder: "#0F172A",
+        frameBg: "#FFFFFF",
+        frameBorder: "#CBD5E1",
+        dayHeaderBg: "#F1F5F9",
+        gridLine: "#E2E8F0",
+        gridLineStrong: "#CBD5E1",
+        dayName: "#0F172A",
+        dateActive: "#2563EB",
+        dateEmpty: "#94A3B8",
+        timeText: "#64748B",
+        emptyColBg: "#F8FAFC",
+        metaText: "#334155",
+        partnerText: "#475569",
+        honorText: "#0F766E",
+        footerText: "#64748B",
+      };
+
+  const visibleSet = new Set(visibleDates);
+  const scopedEvents = events.filter((ev) => visibleSet.has(ev.dateIso));
+
+  const { startHour, endHour } = computeDynamicHourBounds(scopedEvents);
   const totalHours = Math.max(1, endHour - startHour);
 
   const scale = 2;
   const paddingX = 32;
-  const headerHeight = 112;
-  const dayHeaderHeight = 56;
-  const footerHeight = 40;
-  const timeAxisWidth = 70;
-  const colWidth = Math.max(168, Math.min(220, Math.floor(1480 / Math.max(1, visibleDates.length))));
-  const hourHeight = 64;
+  const headerHeight = 116;
+  const dayHeaderHeight = 58;
+  const footerHeight = 42;
+  const timeAxisWidth = 72;
+  const colWidth = Math.max(
+    174,
+    Math.min(230, Math.floor(1480 / Math.max(1, visibleDates.length)))
+  );
+  const hourHeight = 66;
 
   const gridWidth = timeAxisWidth + visibleDates.length * colWidth;
   const gridHeight = totalHours * hourHeight;
@@ -392,18 +552,21 @@ export function exportCalendarToPng(options: PngExportOptions): void {
   canvas.width = canvasWidth * scale;
   canvas.height = canvasHeight * scale;
   const ctx = canvas.getContext("2d");
-  if (!ctx) return;
+  if (!ctx) return null;
 
   ctx.scale(scale, scale);
 
   // Background
-  ctx.fillStyle = "#F8FAFC";
+  ctx.fillStyle = palette.canvasBg;
   ctx.fillRect(0, 0, canvasWidth, canvasHeight);
 
   // Top Header Card
-  ctx.fillStyle = "#0F172A";
+  ctx.fillStyle = palette.headerBg;
   drawRoundedRect(ctx, paddingX, 16, gridWidth, headerHeight - 24, 12);
   ctx.fill();
+  ctx.strokeStyle = palette.headerBorder;
+  ctx.lineWidth = 1;
+  ctx.stroke();
 
   ctx.fillStyle = "#FFFFFF";
   ctx.font = "700 20px 'Plus Jakarta Sans', system-ui, sans-serif";
@@ -419,18 +582,19 @@ export function exportCalendarToPng(options: PngExportOptions): void {
     visibleDates[0],
     visibleDates[visibleDates.length - 1]
   );
+  const scopedExamCount = scopedEvents.filter((e) => e.kind === "exam").length;
   const subInfo = [
     supervisorNim ? `NIM: ${supervisorNim}` : null,
     `${scopeLabel} (${rangeText})`,
-    `${overallHonor.totalAssignments} penugasan (${overallHonor.regularCount} Reguler, ${overallHonor.internationalCount} INT)`,
-    `Estimasi Honor Total: ${formatRupiah(overallHonor.totalHonor)}`,
+    `${scopedExamCount} jadwal ditampilkan`,
+    `Total UAS: ${overallHonor.totalAssignments} (${overallHonor.regularCount} Reg, ${overallHonor.internationalCount} INT) • ${formatRupiah(overallHonor.totalHonor)}`,
   ]
     .filter(Boolean)
     .join("  •  ");
-  ctx.fillText(subInfo, paddingX + 22, 68);
+  ctx.fillText(subInfo, paddingX + 22, 69);
 
   // Legend badges inside header
-  const legendY = 82;
+  const legendY = 84;
   const legendItems = [
     { label: "Reguler", color: "#2563EB" },
     { label: "Internasional (INT)", color: "#0D9488" },
@@ -451,69 +615,74 @@ export function exportCalendarToPng(options: PngExportOptions): void {
   // Calendar Frame
   const frameX = paddingX;
   const frameY = headerHeight + 8;
-  ctx.fillStyle = "#FFFFFF";
+  ctx.fillStyle = palette.frameBg;
   drawRoundedRect(ctx, frameX, frameY, gridWidth, dayHeaderHeight + gridHeight, 10);
   ctx.fill();
-  ctx.strokeStyle = "#CBD5E1";
+  ctx.strokeStyle = palette.frameBorder;
   ctx.lineWidth = 1;
   ctx.stroke();
 
   // Day Column Headers
-  ctx.fillStyle = "#F1F5F9";
+  ctx.fillStyle = palette.dayHeaderBg;
   ctx.fillRect(frameX + 1, frameY + 1, gridWidth - 2, dayHeaderHeight - 1);
 
-  ctx.fillStyle = "#475569";
-  ctx.font = "600 11px 'JetBrains Mono', monospace";
-  ctx.fillText("WIB", frameX + 20, frameY + 33);
+  ctx.fillStyle = palette.timeText;
+  ctx.font = "700 11px 'JetBrains Mono', monospace";
+  ctx.fillText("WIB", frameX + 22, frameY + 34);
 
-  const visibleSet = new Set(visibleDates);
   const eventsByDate = new Map<string, CalendarEvent[]>();
-  for (const ev of events) {
-    if (!visibleSet.has(ev.dateIso)) continue;
+  for (const ev of scopedEvents) {
     const arr = eventsByDate.get(ev.dateIso) ?? [];
     arr.push(ev);
     eventsByDate.set(ev.dateIso, arr);
   }
+
+  const gridTop = frameY + dayHeaderHeight;
 
   visibleDates.forEach((dateIso, colIdx) => {
     const colX = frameX + timeAxisWidth + colIdx * colWidth;
     const hdr = formatDateHeaderId(dateIso);
     const dayEvCount = (eventsByDate.get(dateIso) || []).length;
 
+    // Subtle empty column tint
+    if (dayEvCount === 0) {
+      ctx.fillStyle = palette.emptyColBg;
+      ctx.fillRect(colX + 1, gridTop, colWidth - 1, gridHeight);
+    }
+
     // Column separator
-    ctx.strokeStyle = "#E2E8F0";
+    ctx.strokeStyle = palette.gridLine;
     ctx.beginPath();
     ctx.moveTo(colX, frameY);
     ctx.lineTo(colX, frameY + dayHeaderHeight + gridHeight);
     ctx.stroke();
 
-    ctx.fillStyle = "#0F172A";
+    ctx.fillStyle = palette.dayName;
     ctx.font = "700 13px 'Plus Jakarta Sans', system-ui, sans-serif";
-    ctx.fillText(hdr.dayName, colX + 12, frameY + 23);
+    ctx.fillText(hdr.dayName, colX + 12, frameY + 24);
 
-    ctx.fillStyle = dayEvCount > 0 ? "#2563EB" : "#94A3B8";
+    ctx.fillStyle = dayEvCount > 0 ? palette.dateActive : palette.dateEmpty;
     ctx.font = "600 11px 'JetBrains Mono', monospace";
     ctx.fillText(
       `${hdr.dayNum} ${hdr.monthShort} ${hdr.year}`,
       colX + 12,
-      frameY + 41
+      frameY + 42
     );
   });
 
   // Horizontal hour lines & time labels
-  const gridTop = frameY + dayHeaderHeight;
   for (let h = 0; h <= totalHours; h++) {
     const y = gridTop + h * hourHeight;
-    ctx.strokeStyle = h === 0 ? "#CBD5E1" : "#E2E8F0";
+    ctx.strokeStyle = h === 0 ? palette.gridLineStrong : palette.gridLine;
     ctx.beginPath();
     ctx.moveTo(frameX, y);
     ctx.lineTo(frameX + gridWidth, y);
     ctx.stroke();
 
     if (h < totalHours) {
-      ctx.fillStyle = "#64748B";
+      ctx.fillStyle = palette.timeText;
       ctx.font = "500 11px 'JetBrains Mono', monospace";
-      ctx.fillText(formatMinutesToHHMM((startHour + h) * 60), frameX + 14, y + 14);
+      ctx.fillText(formatMinutesToHHMM((startHour + h) * 60), frameX + 14, y + 15);
     }
   }
 
@@ -526,7 +695,7 @@ export function exportCalendarToPng(options: PngExportOptions): void {
     for (const ev of laidOut) {
       const topOffset = ((ev.startMinutes - startHour * 60) / 60) * hourHeight;
       const heightPx = Math.max(
-        32,
+        34,
         ((ev.endMinutes - ev.startMinutes) / 60) * hourHeight - 4
       );
       const laneW = (colWidth - 8) / ev.laneCount;
@@ -534,22 +703,22 @@ export function exportCalendarToPng(options: PngExportOptions): void {
       const w = laneW - 4;
       const y = gridTop + topOffset + 2;
 
-      // Semantic Palette
-      let bg = "#EFF6FF";
-      let border = "#2563EB";
-      let titleColor = "#1E3A8A";
+      // Semantic Palette (Light & Dark aware)
+      let bg = isDark ? "#172A54" : "#EFF6FF";
+      let border = isDark ? "#3B82F6" : "#2563EB";
+      let titleColor = isDark ? "#EFF6FF" : "#1E3A8A";
       if (ev.hasConflict) {
-        bg = "#FEF2F2";
-        border = "#DC2626";
-        titleColor = "#991B1B";
+        bg = isDark ? "#4C141A" : "#FEF2F2";
+        border = isDark ? "#EF4444" : "#DC2626";
+        titleColor = isDark ? "#FEE2E2" : "#991B1B";
       } else if (ev.kind === "external") {
-        bg = "#F5F3FF";
-        border = "#7C3AED";
-        titleColor = "#5B21B6";
+        bg = isDark ? "#2E1A59" : "#F5F3FF";
+        border = isDark ? "#A78BFA" : "#7C3AED";
+        titleColor = isDark ? "#EDE9FE" : "#5B21B6";
       } else if (ev.isInternational) {
-        bg = "#F0FDFA";
-        border = "#0D9488";
-        titleColor = "#115E59";
+        bg = isDark ? "#123C3B" : "#F0FDFA";
+        border = isDark ? "#2DD4BF" : "#0D9488";
+        titleColor = isDark ? "#CCFBF1" : "#115E59";
       }
 
       ctx.fillStyle = bg;
@@ -580,6 +749,7 @@ export function exportCalendarToPng(options: PngExportOptions): void {
       const badgeStr = [
         `${ev.startTime}–${ev.endTime}`,
         ev.isInternational ? "INT" : null,
+        ev.kind === "external" ? "EXT" : null,
         ev.hasConflict ? "BENTROK" : null,
       ]
         .filter(Boolean)
@@ -597,7 +767,7 @@ export function exportCalendarToPng(options: PngExportOptions): void {
       }
 
       // Class + Room
-      ctx.fillStyle = "#334155";
+      ctx.fillStyle = palette.metaText;
       ctx.font = "500 10px 'Plus Jakarta Sans', system-ui, sans-serif";
       const meta = `${ev.className} • ${ev.room}`;
       for (const line of wrapCanvasText(ctx, meta, textW, 2)) {
@@ -609,7 +779,7 @@ export function exportCalendarToPng(options: PngExportOptions): void {
 
       // Partners
       if (showPartners && ev.partners.length > 0 && textY < y + heightPx - 4) {
-        ctx.fillStyle = "#475569";
+        ctx.fillStyle = palette.partnerText;
         ctx.font = "500 9.5px 'Plus Jakarta Sans', system-ui, sans-serif";
         const pText = `Partner: ${ev.partners.map((p) => p.name).join(", ")}`;
         for (const line of wrapCanvasText(ctx, pText, textW, 1)) {
@@ -620,7 +790,7 @@ export function exportCalendarToPng(options: PngExportOptions): void {
 
       // Honor
       if (showHonor && ev.kind === "exam" && textY < y + heightPx - 2) {
-        ctx.fillStyle = "#0F766E";
+        ctx.fillStyle = palette.honorText;
         ctx.font = "600 9.5px 'JetBrains Mono', monospace";
         ctx.fillText(formatRupiah(ev.honorAmount), x + 9, textY);
       }
@@ -630,20 +800,63 @@ export function exportCalendarToPng(options: PngExportOptions): void {
   });
 
   // Footer
-  ctx.fillStyle = "#64748B";
+  ctx.fillStyle = palette.footerText;
   ctx.font = "500 11px 'Plus Jakarta Sans', system-ui, sans-serif";
   ctx.fillText(
     "Cek Nabrak UAS — Created by Athila Ramdani Saputra  •  Timezone: Asia/Jakarta (WIB)",
     paddingX,
-    frameY + dayHeaderHeight + gridHeight + 24
+    frameY + dayHeaderHeight + gridHeight + 25
   );
 
-  canvas.toBlob((blob) => {
-    if (blob) {
-      triggerBrowserDownload(
-        blob,
-        `kalender-uas-${sanitizeFileSlug(supervisorName)}.png`
-      );
-    }
-  }, "image/png");
+  return canvas;
+}
+
+export function exportCalendarToImage(options: PngExportOptions): boolean {
+  const canvas = renderCalendarToCanvas(options);
+  if (!canvas) return false;
+  const format = options.format ?? "png";
+  const mime = format === "jpeg" ? "image/jpeg" : "image/png";
+  const quality = format === "jpeg" ? 0.94 : undefined;
+  const filename = buildScheduleImageFilename(
+    options.supervisorName,
+    options.scopeSlug || options.scopeLabel,
+    format
+  );
+
+  canvas.toBlob(
+    (blob) => {
+      if (blob) {
+        triggerBrowserDownload(blob, filename);
+      }
+    },
+    mime,
+    quality
+  );
+  return true;
+}
+
+export async function copyCalendarImageToClipboard(
+  options: PngExportOptions
+): Promise<boolean> {
+  if (
+    typeof navigator === "undefined" ||
+    !navigator.clipboard ||
+    typeof ClipboardItem === "undefined"
+  ) {
+    return false;
+  }
+  const canvas = renderCalendarToCanvas({ ...options, format: "png" });
+  if (!canvas) return false;
+
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob((b) => resolve(b), "image/png")
+  );
+  if (!blob) return false;
+
+  await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+  return true;
+}
+
+export function exportCalendarToPng(options: PngExportOptions): void {
+  exportCalendarToImage({ ...options, format: "png" });
 }
